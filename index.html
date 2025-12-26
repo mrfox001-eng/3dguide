@@ -1,0 +1,655 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Nebula Hand: AI Interactive Art</title>
+    <style>
+        :root {
+            --bg-color: #050505;
+            --accent-color: #00f3ff;
+            --text-color: rgba(255, 255, 255, 0.9);
+        }
+
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: var(--bg-color);
+            font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+            color: var(--text-color);
+            user-select: none;
+        }
+
+        #canvas-container {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            z-index: 1;
+        }
+
+        /* Cinematic UI Overlay */
+        #ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 10;
+            pointer-events: none;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            padding: 2rem;
+            box-sizing: border-box;
+            background: radial-gradient(circle at center, transparent 0%, rgba(0,0,0,0.4) 100%);
+        }
+
+        /* Loading Screen */
+        #loader {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: #000;
+            z-index: 20;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            transition: opacity 1s ease;
+            pointer-events: auto;
+        }
+
+        .loader-text {
+            font-size: 1.5rem;
+            letter-spacing: 0.2rem;
+            text-transform: uppercase;
+            margin-bottom: 20px;
+            background: linear-gradient(90deg, #fff, #444);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            animation: pulse 2s infinite;
+        }
+
+        .start-btn {
+            padding: 15px 40px;
+            border: 1px solid var(--accent-color);
+            background: rgba(0, 243, 255, 0.1);
+            color: var(--accent-color);
+            font-size: 1rem;
+            letter-spacing: 2px;
+            text-transform: uppercase;
+            cursor: pointer;
+            transition: all 0.3s ease;
+            opacity: 0; /* Hidden until loaded */
+            pointer-events: none;
+        }
+
+        .start-btn.ready {
+            opacity: 1;
+            pointer-events: auto;
+        }
+
+        .start-btn:hover {
+            background: var(--accent-color);
+            color: #000;
+            box-shadow: 0 0 20px var(--accent-color);
+        }
+
+        /* HUD Elements */
+        .hud-top {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+        }
+
+        .status-pill {
+            background: rgba(255, 255, 255, 0.05);
+            backdrop-filter: blur(10px);
+            padding: 8px 16px;
+            border-radius: 20px;
+            font-size: 0.8rem;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .status-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background-color: #ff3333;
+            box-shadow: 0 0 5px #ff3333;
+        }
+        .status-dot.active {
+            background-color: #00ff66;
+            box-shadow: 0 0 5px #00ff66;
+        }
+
+        .controls {
+            pointer-events: auto;
+            cursor: pointer;
+            opacity: 0.7;
+            transition: opacity 0.3s;
+        }
+        .controls:hover { opacity: 1; }
+
+        .gesture-hint {
+            position: absolute;
+            bottom: 40px;
+            left: 50%;
+            transform: translateX(-50%);
+            text-align: center;
+            font-size: 0.9rem;
+            opacity: 0.6;
+            transition: opacity 0.5s;
+        }
+        
+        .webcam-preview {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            width: 120px;
+            height: 90px;
+            border-radius: 10px;
+            overflow: hidden;
+            opacity: 0.3;
+            transform: scaleX(-1); /* Mirror */
+            border: 1px solid rgba(255,255,255,0.2);
+            z-index: 5;
+        }
+
+        video {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+        }
+
+        @keyframes pulse {
+            0% { opacity: 0.5; }
+            50% { opacity: 1; }
+            100% { opacity: 0.5; }
+        }
+    </style>
+</head>
+<body>
+
+    <div id="loader">
+        <div class="loader-text" id="loader-msg">Initializing AI Vision...</div>
+        <button class="start-btn" id="start-btn">Enter Experience</button>
+    </div>
+
+    <div id="ui-layer">
+        <div class="hud-top">
+            <div class="status-pill">
+                <div class="status-dot" id="tracking-dot"></div>
+                <span id="tracking-text">Searching for hand...</span>
+            </div>
+            <div class="controls" id="mute-btn">🔊 Sound On</div>
+        </div>
+        
+        <div class="gesture-hint" id="gesture-hint">
+            Raise hand to begin
+        </div>
+    </div>
+    
+    <div class="webcam-preview">
+        <video id="webcam" autoplay playsinline muted></video>
+    </div>
+
+    <div id="canvas-container"></div>
+
+    <script type="module">
+        import * as THREE from 'https://cdn.skypack.dev/three@0.136.0';
+        import { FilesetResolver, HandLandmarker } from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.0';
+
+        // --- CONFIGURATION ---
+        const PARTICLE_COUNT = 8000;
+        const PARTICLE_SIZE = 0.08;
+        const CAMERA_SMOOTHING = 0.05;
+        const MORPH_SPEED = 0.04;
+        
+        // --- STATE MANAGEMENT ---
+        const state = {
+            handDetected: false,
+            gesture: 'IDLE', // IDLE, PINCH, FIST, TWO_FINGER, THREE_FINGER
+            pinchDistance: 1,
+            handPosition: new THREE.Vector3(0, 0, 0), // Normalized -1 to 1
+            isAudioEnabled: false,
+            isMuted: false
+        };
+
+        // --- DOM ELEMENTS ---
+        const container = document.getElementById('canvas-container');
+        const video = document.getElementById('webcam');
+        const loaderMsg = document.getElementById('loader-msg');
+        const startBtn = document.getElementById('start-btn');
+        const loader = document.getElementById('loader');
+        const trackingDot = document.getElementById('tracking-dot');
+        const trackingText = document.getElementById('tracking-text');
+        const gestureHint = document.getElementById('gesture-hint');
+
+        // --- AUDIO SYSTEM (Procedural Web Audio) ---
+        class SoundEngine {
+            constructor() {
+                this.ctx = null;
+                this.oscillators = [];
+                this.masterGain = null;
+                this.filter = null;
+            }
+
+            init() {
+                if (this.ctx) return;
+                const AudioContext = window.AudioContext || window.webkitAudioContext;
+                this.ctx = new AudioContext();
+                this.masterGain = this.ctx.createGain();
+                this.masterGain.gain.value = 0.3;
+                
+                // Lowpass filter for underwater/muffled effect
+                this.filter = this.ctx.createBiquadFilter();
+                this.filter.type = 'lowpass';
+                this.filter.frequency.value = 400;
+
+                this.masterGain.connect(this.filter);
+                this.filter.connect(this.ctx.destination);
+
+                this.startDrone();
+            }
+
+            startDrone() {
+                // Ethereal drone
+                const osc = this.ctx.createOscillator();
+                osc.type = 'sine';
+                osc.frequency.value = 110; // A2
+                osc.start();
+                osc.connect(this.masterGain);
+                
+                const osc2 = this.ctx.createOscillator();
+                osc2.type = 'triangle';
+                osc2.frequency.value = 55; // A1
+                osc2.start();
+                const gain2 = this.ctx.createGain();
+                gain2.gain.value = 0.1;
+                osc2.connect(gain2);
+                gain2.connect(this.masterGain);
+            }
+
+            toggleMute() {
+                if(!this.ctx) return;
+                state.isMuted = !state.isMuted;
+                this.masterGain.gain.setTargetAtTime(state.isMuted ? 0 : 0.3, this.ctx.currentTime, 0.5);
+                document.getElementById('mute-btn').innerText = state.isMuted ? "🔇 Muted" : "🔊 Sound On";
+            }
+
+            // Reactive Sounds
+            onPinch(intensity) {
+                if(state.isMuted || !this.ctx) return;
+                // Modulate filter based on pinch (open filter = brighter sound)
+                const freq = 400 + (intensity * 2000);
+                this.filter.frequency.setTargetAtTime(freq, this.ctx.currentTime, 0.1);
+            }
+
+            playMorphSound() {
+                if(state.isMuted || !this.ctx) return;
+                const osc = this.ctx.createOscillator();
+                const gain = this.ctx.createGain();
+                osc.frequency.setValueAtTime(220, this.ctx.currentTime);
+                osc.frequency.exponentialRampToValueAtTime(880, this.ctx.currentTime + 1);
+                gain.gain.setValueAtTime(0.1, this.ctx.currentTime);
+                gain.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + 1.5);
+                
+                osc.connect(gain);
+                gain.connect(this.filter);
+                osc.start();
+                osc.stop(this.ctx.currentTime + 1.5);
+            }
+        }
+        const audio = new SoundEngine();
+
+        // --- THREE.JS SETUP ---
+        const scene = new THREE.Scene();
+        scene.fog = new THREE.FogExp2(0x050505, 0.02);
+
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 100);
+        camera.position.z = 5;
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        container.appendChild(renderer.domElement);
+
+        // --- PARTICLE SYSTEM ---
+        const geometry = new THREE.BufferGeometry();
+        const positions = new Float32Array(PARTICLE_COUNT * 3);
+        const originalPositions = new Float32Array(PARTICLE_COUNT * 3);
+        const targetPositions = new Float32Array(PARTICLE_COUNT * 3);
+        const colors = new Float32Array(PARTICLE_COUNT * 3);
+        const sizes = new Float32Array(PARTICLE_COUNT);
+
+        const color1 = new THREE.Color(0x00f3ff); // Cyan
+        const color2 = new THREE.Color(0xff00cc); // Magenta
+        const color3 = new THREE.Color(0xffaa00); // Gold
+
+        // Initialize cloud shape
+        for (let i = 0; i < PARTICLE_COUNT; i++) {
+            const x = (Math.random() - 0.5) * 10;
+            const y = (Math.random() - 0.5) * 6;
+            const z = (Math.random() - 0.5) * 5;
+
+            positions[i * 3] = x;
+            positions[i * 3 + 1] = y;
+            positions[i * 3 + 2] = z;
+
+            originalPositions[i * 3] = x;
+            originalPositions[i * 3 + 1] = y;
+            originalPositions[i * 3 + 2] = z;
+
+            targetPositions[i * 3] = x;
+            targetPositions[i * 3 + 1] = y;
+            targetPositions[i * 3 + 2] = z;
+
+            colors[i * 3] = color1.r;
+            colors[i * 3 + 1] = color1.g;
+            colors[i * 3 + 2] = color1.b;
+
+            sizes[i] = Math.random();
+        }
+
+        geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+        geometry.setAttribute('size', new THREE.BufferAttribute(sizes, 1));
+
+        // Create a soft glow texture programmatically
+        const getTexture = () => {
+            const canvas = document.createElement('canvas');
+            canvas.width = 32;
+            canvas.height = 32;
+            const ctx = canvas.getContext('2d');
+            const grad = ctx.createRadialGradient(16, 16, 0, 16, 16, 16);
+            grad.addColorStop(0, 'rgba(255,255,255,1)');
+            grad.addColorStop(1, 'rgba(0,0,0,0)');
+            ctx.fillStyle = grad;
+            ctx.fillRect(0, 0, 32, 32);
+            const texture = new THREE.Texture(canvas);
+            texture.needsUpdate = true;
+            return texture;
+        };
+
+        const material = new THREE.PointsMaterial({
+            size: PARTICLE_SIZE,
+            map: getTexture(),
+            vertexColors: true,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+            transparent: true,
+            opacity: 0.8
+        });
+
+        const particles = new THREE.Points(geometry, material);
+        scene.add(particles);
+
+        // --- SHAPE GENERATION MATH ---
+        function setTargetShape(shapeType) {
+            let colorTarget = color1;
+
+            if(shapeType === state.gesture) return; // Debounce
+
+            state.gesture = shapeType;
+            if(state.isAudioEnabled) audio.playMorphSound();
+
+            const p = targetPositions;
+            
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                const i3 = i * 3;
+                
+                if (shapeType === 'CUBE') {
+                    // Random point inside cube
+                    const size = 3;
+                    p[i3] = (Math.random() - 0.5) * size;
+                    p[i3+1] = (Math.random() - 0.5) * size;
+                    p[i3+2] = (Math.random() - 0.5) * size;
+                    colorTarget = color1;
+                    gestureHint.innerText = "Cube Formed";
+                } 
+                else if (shapeType === 'SPHERE') {
+                    // Random point on sphere surface + some volume
+                    const radius = 2;
+                    const theta = Math.random() * Math.PI * 2;
+                    const phi = Math.acos((Math.random() * 2) - 1);
+                    const r = radius * Math.cbrt(Math.random()); // Even distribution volume
+                    
+                    p[i3] = r * Math.sin(phi) * Math.cos(theta);
+                    p[i3+1] = r * Math.sin(phi) * Math.sin(theta);
+                    p[i3+2] = r * Math.cos(phi);
+                    colorTarget = color3;
+                    gestureHint.innerText = "Sphere Formed";
+                } 
+                else if (shapeType === 'HEART') {
+                    // Parametric Heart
+                    // x = 16sin^3(t)
+                    // y = 13cos(t) - 5cos(2t) - 2cos(3t) - cos(4t)
+                    const t = Math.random() * Math.PI * 2;
+                    const scale = 0.12;
+                    // Add noise for volume
+                    const x = (16 * Math.pow(Math.sin(t), 3));
+                    const y = (13 * Math.cos(t) - 5 * Math.cos(2*t) - 2 * Math.cos(3*t) - Math.cos(4*t));
+                    
+                    p[i3] = x * scale + (Math.random()-0.5)*0.5;
+                    p[i3+1] = y * scale + (Math.random()-0.5)*0.5;
+                    p[i3+2] = (Math.random() - 0.5) * 2; // Thickness
+                    colorTarget = color2;
+                    gestureHint.innerText = "Heart Formed";
+                }
+                else {
+                    // IDLE CLOUD
+                    p[i3] = originalPositions[i3];
+                    p[i3+1] = originalPositions[i3+1];
+                    p[i3+2] = originalPositions[i3+2];
+                    colorTarget = color1;
+                    gestureHint.innerText = "Control the Universe";
+                }
+            }
+            
+            // Trigger color tween logic in update loop
+            particles.userData.targetColor = colorTarget;
+        }
+
+
+        // --- AI VISION SETUP ---
+        async function initVision() {
+            const vision = await FilesetResolver.forVisionTasks(
+                "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.0/wasm"
+            );
+            
+            const handLandmarker = await HandLandmarker.createFromOptions(vision, {
+                baseOptions: {
+                    modelAssetPath: `https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task`,
+                    delegate: "GPU"
+                },
+                runningMode: "VIDEO",
+                numHands: 1
+            });
+
+            // Camera stream
+            const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+            video.srcObject = stream;
+            
+            video.addEventListener("loadeddata", () => {
+                startBtn.classList.add('ready');
+                loaderMsg.innerText = "System Ready";
+                
+                // Start Prediction Loop
+                const predict = () => {
+                    const nowInMs = Date.now();
+                    const results = handLandmarker.detectForVideo(video, nowInMs);
+
+                    if (results.landmarks.length > 0) {
+                        handleGestures(results.landmarks[0]);
+                        state.handDetected = true;
+                        trackingDot.classList.add('active');
+                        trackingText.innerText = "Link Established";
+                    } else {
+                        state.handDetected = false;
+                        trackingDot.classList.remove('active');
+                        trackingText.innerText = "Searching...";
+                        // Slowly return to center/idle if hand lost
+                        state.handPosition.lerp(new THREE.Vector3(0,0,0), 0.02);
+                        setTargetShape('IDLE');
+                    }
+                    window.requestAnimationFrame(predict);
+                };
+                predict();
+            });
+        }
+
+        // 
+        // Using specific indices: 4(Thumb Tip), 8(Index Tip), 12(Middle Tip), 16(Ring Tip), 20(Pinky Tip)
+        // 0 is Wrist.
+        function handleGestures(landmarks) {
+            // 1. Calculate Hand Position (Center of Palm approx index 9)
+            // Map 0..1 to -1..1 range, invert X for mirroring
+            const x = (1 - landmarks[9].x) * 2 - 1; 
+            const y = -(landmarks[9].y * 2 - 1); 
+            // Lerp for smooth movement
+            state.handPosition.lerp(new THREE.Vector3(x * 3, y * 3, 0), 0.1);
+
+            // 2. Detect Pinch (Thumb Tip 4 to Index Tip 8)
+            const thumbTip = landmarks[4];
+            const indexTip = landmarks[8];
+            const distance = Math.sqrt(
+                Math.pow(thumbTip.x - indexTip.x, 2) + 
+                Math.pow(thumbTip.y - indexTip.y, 2)
+            );
+            
+            // Normalize pinch (approx 0.02 is touch, 0.2 is open)
+            state.pinchDistance = THREE.MathUtils.mapLinear(distance, 0.02, 0.2, 0, 1);
+            state.pinchDistance = THREE.MathUtils.clamp(state.pinchDistance, 0, 1);
+            
+            audio.onPinch(1 - state.pinchDistance); // Audio reacts to closeness
+
+            // 3. Detect Finger Shapes
+            // Simple heuristic: Are finger tips above their pip joints (y-axis)? 
+            // Note: y increases downwards in screen coordinates usually, but MediaPipe is 0-1.
+            const isFingerUp = (tipIdx, pipIdx) => landmarks[tipIdx].y < landmarks[pipIdx].y;
+            
+            const indexUp = isFingerUp(8, 6);
+            const middleUp = isFingerUp(12, 10);
+            const ringUp = isFingerUp(16, 14);
+            const pinkyUp = isFingerUp(20, 18);
+
+            // Logic Tree
+            if (distance < 0.05) {
+                // Pinching tightly -> Compress Universe
+                state.gesture = 'PINCH';
+                gestureHint.innerText = "Energy Compressing";
+            } else if (!indexUp && !middleUp && !ringUp && !pinkyUp) {
+                setTargetShape('HEART'); // Fist
+            } else if (indexUp && middleUp && ringUp) {
+                setTargetShape('SPHERE');
+            } else if (indexUp && middleUp) {
+                setTargetShape('CUBE');
+            } else {
+                setTargetShape('IDLE');
+            }
+        }
+
+
+        // --- MAIN ANIMATION LOOP ---
+        const clock = new THREE.Clock();
+        
+        function animate() {
+            requestAnimationFrame(animate);
+            const time = clock.getElapsedTime();
+            const positionsArray = particles.geometry.attributes.position.array;
+            const colorsArray = particles.geometry.attributes.color.array;
+
+            // Target color interpolation
+            const targetColor = particles.userData.targetColor || color1;
+
+            // Update every particle
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                const i3 = i * 3;
+
+                // 1. Position Morphing
+                let tx = targetPositions[i3];
+                let ty = targetPositions[i3+1];
+                let tz = targetPositions[i3+2];
+
+                // If Pinching, suck everything to center
+                if (state.gesture === 'PINCH') {
+                    tx *= state.pinchDistance;
+                    ty *= state.pinchDistance;
+                    tz *= state.pinchDistance;
+                    
+                    // Add jitter for energy effect
+                    tx += (Math.random()-0.5) * 0.1;
+                    ty += (Math.random()-0.5) * 0.1;
+                    tz += (Math.random()-0.5) * 0.1;
+                    
+                    // Make particles hot/white
+                    colorsArray[i3] = 1;
+                    colorsArray[i3+1] = 0.5; // Orange tint
+                    colorsArray[i3+2] = 0.5;
+                } else {
+                    // Normal Color transition
+                    colorsArray[i3] += (targetColor.r - colorsArray[i3]) * 0.05;
+                    colorsArray[i3+1] += (targetColor.g - colorsArray[i3+1]) * 0.05;
+                    colorsArray[i3+2] += (targetColor.b - colorsArray[i3+2]) * 0.05;
+                }
+
+                // Add "Breathing" noise to idle state
+                if (state.gesture === 'IDLE') {
+                    tx += Math.sin(time + positionsArray[i3+1]) * 0.002;
+                    ty += Math.cos(time + positionsArray[i3]) * 0.002;
+                }
+
+                // Move current pos to target pos
+                positionsArray[i3] += (tx - positionsArray[i3]) * MORPH_SPEED;
+                positionsArray[i3+1] += (ty - positionsArray[i3+1]) * MORPH_SPEED;
+                positionsArray[i3+2] += (tz - positionsArray[i3+2]) * MORPH_SPEED;
+            }
+
+            particles.geometry.attributes.position.needsUpdate = true;
+            particles.geometry.attributes.color.needsUpdate = true;
+
+            // Camera & Scene movement based on Hand
+            const targetCamX = state.handPosition.x * 0.5;
+            const targetCamY = state.handPosition.y * 0.5;
+            
+            scene.rotation.y += (targetCamX - scene.rotation.y) * CAMERA_SMOOTHING;
+            scene.rotation.x += (-targetCamY - scene.rotation.x) * CAMERA_SMOOTHING;
+
+            // Subtle Drift
+            particles.rotation.y = time * 0.05;
+
+            renderer.render(scene, camera);
+        }
+
+        // --- EVENTS ---
+        startBtn.addEventListener('click', () => {
+            state.isAudioEnabled = true;
+            audio.init();
+            loader.style.opacity = 0;
+            setTimeout(() => loader.style.display = 'none', 1000);
+            animate();
+        });
+
+        document.getElementById('mute-btn').addEventListener('click', () => {
+            audio.toggleMute();
+        });
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        // Initialize Logic
+        initVision();
+    </script>
+</body>
+</html>
